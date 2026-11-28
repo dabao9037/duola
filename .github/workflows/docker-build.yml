@@ -2,7 +2,7 @@ name: Build and Push Images Based on Version
 
 # 在这里定义统一版本号
 env:
-  VERSION: "1.4.3"
+  VERSION: "1.4.4"
 
 on:
   push:
@@ -257,7 +257,7 @@ jobs:
           
           echo "📤 上传安装脚本..."
           gh release upload "${VERSION}" ./install.sh --clobber
-          gh release upload "${VERSION}" ./panel_install.sh --clobber
+          gh release upload "${VERSION}" ./panel_install.sh ./gost.sql --clobber
           
           echo "📤 上传 Docker Compose 配置文件..."
           gh release upload "${VERSION}" ./docker-compose-v4.yml --clobber
@@ -327,7 +327,7 @@ jobs:
           # 上传安装脚本（覆盖）
           echo "📤 更新安装脚本..."
           gh release upload "${VERSION}" ./install.sh --clobber
-          gh release upload "${VERSION}" ./panel_install.sh --clobber
+          gh release upload "${VERSION}" ./panel_install.sh ./gost.sql --clobber
           
           # 上传 Docker Compose 配置文件（覆盖）
           echo "📤 更新 Docker Compose 配置文件..."

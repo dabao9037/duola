@@ -25,6 +25,7 @@ interface Tunnel {
   name: string;
   type: number; // 1: 端口转发, 2: 隧道转发
   inNodeId: number;
+  inNodeIds?: number[];
   outNodeId?: number;
   inIp: string;
   outIp?: string;
@@ -48,7 +49,7 @@ interface TunnelForm {
   id?: number;
   name: string;
   type: number;
-  inNodeId: number | null;
+  inNodeIds: number[];
   outNodeId?: number | null;
   protocol: string;
   tcpListenAddr: string;
@@ -97,7 +98,7 @@ export default function TunnelPage() {
   const [form, setForm] = useState<TunnelForm>({
     name: '',
     type: 1,
-    inNodeId: null,
+    inNodeIds: [],
     outNodeId: null,
     protocol: 'tls',
     tcpListenAddr: '[::]',
@@ -153,7 +154,7 @@ export default function TunnelPage() {
       newErrors.name = '隧道名称长度应在2-50个字符之间';
     }
     
-    if (!form.inNodeId) {
+    if (!form.inNodeIds.length) {
       newErrors.inNodeId = '请选择入口节点';
     }
     
@@ -173,7 +174,7 @@ export default function TunnelPage() {
     if (form.type === 2) {
       if (!form.outNodeId) {
         newErrors.outNodeId = '请选择出口节点';
-      } else if (form.inNodeId === form.outNodeId) {
+      } else if (form.inNodeIds.includes(form.outNodeId)) {
         newErrors.outNodeId = '隧道转发模式下，入口和出口不能是同一个节点';
       }
       
@@ -192,7 +193,7 @@ export default function TunnelPage() {
     setForm({
       name: '',
       type: 1,
-      inNodeId: null,
+      inNodeIds: [],
       outNodeId: null,
       protocol: 'tls',
       tcpListenAddr: '[::]',
@@ -213,7 +214,7 @@ export default function TunnelPage() {
       id: tunnel.id,
       name: tunnel.name,
       type: tunnel.type,
-      inNodeId: tunnel.inNodeId,
+      inNodeIds: tunnel.inNodeIds ?? [tunnel.inNodeId],
       outNodeId: tunnel.outNodeId || null,
       protocol: tunnel.protocol || 'tls',
       tcpListenAddr: tunnel.tcpListenAddr || '[::]',
@@ -271,7 +272,7 @@ export default function TunnelPage() {
     
     setSubmitLoading(true);
     try {
-      const data = { ...form };
+      const data = { ...form, inNodeId: form.inNodeIds[0] };
       
       const response = isEdit 
         ? await updateTunnel(data)
@@ -487,7 +488,7 @@ export default function TunnelPage() {
                             <span className="text-xs font-medium text-default-600">入口节点</span>
                           </div>
                           <code className="text-xs font-mono text-foreground block truncate">
-                            {getNodeName(tunnel.inNodeId)}
+                            {(tunnel.inNodeIds ?? [tunnel.inNodeId]).map(getNodeName).join('、')}
                           </code>
                           <code className="text-xs font-mono text-default-500 block truncate">
                             {getDisplayIp(tunnel.inIp)}
@@ -507,7 +508,7 @@ export default function TunnelPage() {
                             </span>
                           </div>
                           <code className="text-xs font-mono text-foreground block truncate">
-                            {tunnel.type === 1 ? getNodeName(tunnel.inNodeId) : getNodeName(tunnel.outNodeId)}
+                            {tunnel.type === 1 ? (tunnel.inNodeIds ?? [tunnel.inNodeId]).map(getNodeName).join('、') : getNodeName(tunnel.outNodeId)}
                           </code>
                           <code className="text-xs font-mono text-default-500 block truncate">
                             {tunnel.type === 1 ? getDisplayIp(tunnel.inIp) : getDisplayIp(tunnel.outIp)}
@@ -696,17 +697,16 @@ export default function TunnelPage() {
                     <Select
                       label="入口节点"
                       placeholder="请选择入口节点"
-                      selectedKeys={form.inNodeId ? [form.inNodeId.toString()] : []}
-                      onSelectionChange={(keys) => {
-                        const selectedKey = Array.from(keys)[0] as string;
-                        if (selectedKey) {
-                          setForm(prev => ({ ...prev, inNodeId: parseInt(selectedKey) }));
-                        }
+                      selectionMode="multiple"
+                      description="每个入口独立可连，使用同一转发端口，不会自动切换。"
+                      selectedKeys={form.inNodeIds.map(String)}
+                      disabledKeys={form.type === 2 && form.outNodeId ? [String(form.outNodeId)] : []}
+                      onSelectionChange={keys => {
+                        if (keys !== 'all') setForm(prev => ({ ...prev, inNodeIds: Array.from(keys, Number) }));
                       }}
                       isInvalid={!!errors.inNodeId}
                       errorMessage={errors.inNodeId}
                       variant="bordered"
-                      isDisabled={isEdit}
                     >
                       {nodes.map((node) => (
                         <SelectItem 
@@ -830,7 +830,7 @@ export default function TunnelPage() {
                                   >
                                     {node.status === 1 ? '在线' : '离线'}
                                   </Chip>
-                                  {form.inNodeId === node.id && (
+                                  {form.inNodeIds.includes(node.id) && (
                                     <Chip color="warning" variant="flat" size="sm">
                                       已选为入口
                                     </Chip>

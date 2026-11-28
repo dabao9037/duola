@@ -233,10 +233,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         R gostResult;
         if (tunnelChanged) {
             // 隧道变化时：先删除原配置，再创建新配置
-            gostResult = updateGostServicesWithTunnelChange(existForward, updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : null, nodeInfo, userTunnel);
+            gostResult = updateGostServicesWithTunnelChange(existForward, updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : (userTunnel == null ? null : userTunnel.getSpeedId()), nodeInfo, userTunnel);
         } else {
             // 隧道未变化时：直接更新配置
-            gostResult = updateGostServices(updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : null, nodeInfo, userTunnel);
+            gostResult = updateGostServices(updatedForward, tunnel, permissionResult != null ? permissionResult.getLimiter() : (userTunnel == null ? null : userTunnel.getSpeedId()), nodeInfo, userTunnel);
         }
 
         if (gostResult.getCode() != 0) {
@@ -361,7 +361,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             UserTunnel userTunnel = getUserTunnel(forward.getUserId(), tunnel.getId().intValue());
             String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
             try {
-                cleanupTaskAsync.enqueue(forward.getId(), tunnel.getInNodeId(), serviceName, "tcp");
+                for (Long idEntry : tunnel.getInNodeIds()) cleanupTaskAsync.enqueue(forward.getId(), idEntry, serviceName, "tcp");
+                if (tunnel.getType() == 2) cleanupTaskAsync.enqueue(forward.getId(), tunnel.getOutNodeId(), serviceName, "tls");
             } catch (Exception e) {
                 log.warn("登记待清理任务失败: forward={} {}", id, e.getMessage());
             }
@@ -449,33 +450,17 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
         // 8. 调用Gost服务
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
-        GostDto gostResult;
-
-        if ("PauseService".equals(gostMethod)) {
-            gostResult = GostUtil.PauseService(nodeInfo.getInNode().getId(), serviceName);
-
-            // 隧道转发需要同时暂停远端服务
-            if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
-                GostDto remoteResult = GostUtil.PauseRemoteService(nodeInfo.getOutNode().getId(), serviceName);
-                if (!isGostOperationSuccess(remoteResult)) {
-                    return R.err(operation + "远端服务失败：" + remoteResult.getMsg());
-                }
-            }
-        } else {
-            gostResult = GostUtil.ResumeService(nodeInfo.getInNode().getId(), serviceName);
-
-            // 隧道转发需要同时恢复远端服务
-            if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {
-                GostDto remoteResult = GostUtil.ResumeRemoteService(nodeInfo.getOutNode().getId(), serviceName);
-                if (!isGostOperationSuccess(remoteResult)) {
-                    return R.err(operation + "远端服务失败：" + remoteResult.getMsg());
-                }
-            }
+        boolean pause = "PauseService".equals(gostMethod);
+        List<String> failed = new ArrayList<>();
+        for (Long entry : tunnel.getInNodeIds()) {
+            GostDto result = pause ? GostUtil.PauseService(entry, serviceName) : GostUtil.ResumeService(entry, serviceName);
+            if (!GostUtil.isSuccess(result)) failed.add("入口 " + entry);
         }
-
-        if (!isGostOperationSuccess(gostResult)) {
-            return R.err(operation + "服务失败：" + gostResult.getMsg());
+        if (tunnel.getType() == 2) {
+            GostDto result = pause ? GostUtil.PauseRemoteService(tunnel.getOutNodeId(), serviceName) : GostUtil.ResumeRemoteService(tunnel.getOutNodeId(), serviceName);
+            if (!GostUtil.isSuccess(result)) failed.add("出口 " + tunnel.getOutNodeId());
         }
+        if (!failed.isEmpty()) return R.err(operation + "失败：" + String.join("、", failed));
 
         // 9. 更新转发状态
         forward.setStatus(targetStatus);
@@ -1055,73 +1040,119 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private R createGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
 
-        // 隧道转发需要创建链和远程服务
-        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            R chainResult = createChainService(nodeInfo.getInNode(), serviceName, tunnel.getOutIp(), forward.getOutPort(), tunnel.getProtocol(), tunnel.getInterfaceName());
-            if (chainResult.getCode() != 0) {
-                GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-                return chainResult;
-            }
-
-            R remoteResult = createRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName());
-            if (remoteResult.getCode() != 0) {
-                GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-                GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
-                return remoteResult;
-            }
+        if (tunnel.getType() == 2) {
+            R remote = createRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName());
+            if (remote.getCode() != 0) return remote;
         }
-
-        String interfaceName = null;
-        // 创建主服务
-        if (tunnel.getType() != TUNNEL_TYPE_TUNNEL_FORWARD) { // 不是隧道转发服务才会存在网络接口
-            interfaceName = forward.getInterfaceName();
-        }
-
-
-        R serviceResult = createMainService(nodeInfo.getInNode(), serviceName, forward, limiter, tunnel.getType(), tunnel, forward.getStrategy(), interfaceName);
-        if (serviceResult.getCode() != 0) {
-            GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-            if (nodeInfo.getOutNode() != null) {
-                GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
+        List<Long> attempted = new ArrayList<>();
+        for (Long id : tunnel.getInNodeIds()) {
+            attempted.add(id);
+            R r = provisionEntry(tunnel, forward, id, serviceName, limiter, false);
+            if (r.getCode() != 0) {
+                for (Long entry : attempted) removeEntry(tunnel, entry, serviceName);
+                if (tunnel.getType() == 2) GostUtil.DeleteRemoteService(tunnel.getOutNodeId(), serviceName);
+                return r;
             }
-            return serviceResult;
         }
         return R.ok();
     }
 
-    /**
-     * 更新Gost服务
-     */
-    private R updateGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
-        String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
-
-        // 隧道转发需要更新链和远程服务
-        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            R chainResult = updateChainService(nodeInfo.getInNode(), serviceName, tunnel.getOutIp(), forward.getOutPort(), tunnel.getProtocol(), tunnel.getInterfaceName());
-            if (chainResult.getCode() != 0) {
-                updateForwardStatusToError(forward);
-                return chainResult;
-            }
-
-            R remoteResult = updateRemoteService(nodeInfo.getOutNode(), serviceName, forward, tunnel.getProtocol(), forward.getInterfaceName());
-            if (remoteResult.getCode() != 0) {
-                updateForwardStatusToError(forward);
-                return remoteResult;
-            }
+    private R provisionEntry(Tunnel t, Forward f, Long id, String name, Integer limiter, boolean update) {
+        Node n = nodeService.getNodeById(id);
+        if (t.getType() == 2) {
+            R chain = update ? updateChainService(n, name, t.getOutIp(), f.getOutPort(), t.getProtocol(), t.getInterfaceName())
+                    : createChainService(n, name, t.getOutIp(), f.getOutPort(), t.getProtocol(), t.getInterfaceName());
+            if (chain.getCode() != 0) return R.err("入口 " + n.getName() + ": " + chain.getMsg());
         }
-        String interfaceName = null;
-        // 创建主服务
-        if (tunnel.getType() != TUNNEL_TYPE_TUNNEL_FORWARD) { // 不是隧道转发服务才会存在网络接口
-            interfaceName = forward.getInterfaceName();
-        }
-        // 更新主服务
-        R serviceResult = updateMainService(nodeInfo.getInNode(), serviceName, forward, limiter, tunnel.getType(), tunnel, forward.getStrategy(), interfaceName);
-        if (serviceResult.getCode() != 0) {
-            updateForwardStatusToError(forward);
-            return serviceResult;
-        }
+        String iface = t.getType() == 2 ? null : f.getInterfaceName();
+        R r = update ? updateMainService(n, name, f, limiter, t.getType(), t, f.getStrategy(), iface)
+                : createMainService(n, name, f, limiter, t.getType(), t, f.getStrategy(), iface);
+        return r.getCode() == 0 ? r : R.err("入口 " + n.getName() + ": " + r.getMsg());
+    }
 
+    private boolean deleted(GostDto reply) {
+        return GostUtil.isSuccess(reply) || (reply != null && String.valueOf(reply.getMsg()).contains(GOST_NOT_FOUND_MSG));
+    }
+
+    private R removeEntry(Tunnel t, Long id, String name) {
+        if (!deleted(GostUtil.DeleteService(id, name))) return R.err("入口 " + id + " 移除监听失败");
+        if (t.getType() == 2 && !deleted(GostUtil.DeleteChains(id, name))) return R.err("入口 " + id + " 移除链失败");
         return R.ok();
+    }
+
+    private R updateGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
+        String name = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        if (tunnel.getType() == 2) {
+            R r = updateRemoteService(nodeInfo.getOutNode(), name, forward, tunnel.getProtocol(), forward.getInterfaceName());
+            if (r.getCode() != 0) return r;
+        }
+        for (Long id : tunnel.getInNodeIds()) {
+            R r = provisionEntry(tunnel, forward, id, name, limiter, true);
+            if (r.getCode() != 0) return r;
+        }
+        return R.ok();
+    }
+
+    @Resource private SpeedLimitService speedLimitService;
+
+    // Apply only the delta. Never restart retained listeners or the shared exit.
+    @Override
+    public R changeEntries(Tunnel t, List<Long> previous) {
+        List<Long> add = new ArrayList<>(t.getInNodeIds()), drop = new ArrayList<>(previous);
+        add.removeAll(previous);
+        drop.removeAll(t.getInNodeIds());
+        List<Forward> rules = list(new QueryWrapper<Forward>().eq("tunnel_id", t.getId()));
+        for (Long id : add) {
+            Node n = nodeService.getNodeById(id);
+            Set<Integer> used = getAllUsedPortsOnNode(id, null);
+            for (Forward f : rules) {
+                int port = f.getInPort();
+                if (port < n.getPortSta() || port > n.getPortEnd() || used.contains(port))
+                    return R.err("入口 " + n.getName() + " 无法使用端口 " + port);
+            }
+        }
+        for (Long id : add) {
+            for (SpeedLimit limit : speedLimitService.list(new QueryWrapper<SpeedLimit>().eq("tunnel_id", t.getId()))) {
+                String rate = java.math.BigDecimal.valueOf(limit.getSpeed() / 8.0).setScale(1, java.math.RoundingMode.HALF_UP).toString();
+                GostDto result = GostUtil.UpdateLimiters(id, limit.getId(), rate);
+                if (!GostUtil.isSuccess(result)) result = GostUtil.AddLimiters(id, limit.getId(), rate);
+                if (!GostUtil.isSuccess(result)) return R.err("入口 " + id + " 限速器配置失败");
+            }
+        }
+        Deque<java.util.function.Supplier<R>> undo = new ArrayDeque<>();
+        try {
+            for (Forward f : rules) {
+                UserTunnel ut = getUserTunnel(f.getUserId(), t.getId().intValue());
+                String name = buildServiceName(f.getId(), f.getUserId(), ut);
+                Integer limit = ut == null ? null : ut.getSpeedId();
+                for (Long id : add) {
+                    undo.push(() -> removeEntry(t, id, name));
+                    requireSuccess(restoreEntry(t, f, id, name, limit));
+                }
+                for (Long id : drop) {
+                    undo.push(() -> restoreEntry(t, f, id, name, limit));
+                    requireSuccess(removeEntry(t, id, name));
+                }
+            }
+        } catch (RuntimeException e) {
+            boolean restored = true;
+            while (!undo.isEmpty()) {
+                try { requireSuccess(undo.pop().get()); } catch (RuntimeException failed) { restored = false; }
+            }
+            return R.err(e.getMessage() + (restored ? "；已恢复原入口" : "；部分节点回滚失败，请检查节点状态"));
+        }
+        return R.ok();
+    }
+
+    private void requireSuccess(R result) {
+        if (result.getCode() != 0) throw new IllegalStateException(result.getMsg());
+    }
+
+    private R restoreEntry(Tunnel t, Forward f, Long id, String name, Integer limit) {
+        R r = provisionEntry(t, f, id, name, limit, true);
+        if (r.getCode() == 0 && !Objects.equals(f.getStatus(), FORWARD_STATUS_ACTIVE)
+                && !GostUtil.isSuccess(GostUtil.PauseService(id, name))) return R.err("入口 " + id + " 暂停失败");
+        return r;
     }
 
     /**
@@ -1159,74 +1190,16 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         UserTunnel oldUserTunnel = getUserTunnel(forward.getUserId(), oldTunnel.getId().intValue());
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), oldUserTunnel);
 
-        // 获取原隧道的节点信息
-        NodeInfo oldNodeInfo = getRequiredNodes(oldTunnel);
-
-        // 删除主服务（使用原隧道的入口节点）
-        if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
-            GostDto serviceResult = GostUtil.DeleteService(oldNodeInfo.getInNode().getId(), serviceName);
-            if (!isGostOperationSuccess(serviceResult)) {
-                log.info("删除主服务失败: {}", serviceResult.getMsg());
-            }
-        }
-
-        // 如果原隧道是隧道转发类型，需要删除链和远程服务
-        if (oldTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            // 删除链服务
-            if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
-                GostDto chainResult = GostUtil.DeleteChains(oldNodeInfo.getInNode().getId(), serviceName);
-                if (!isGostOperationSuccess(chainResult)) {
-                    log.info("删除链服务失败: {}", chainResult.getMsg());
-                }
-            }
-
-            // 删除远程服务（即使节点信息获取失败，也要尝试删除）
-            Node outNode = null;
-            if (!oldNodeInfo.isHasError()) {
-                outNode = oldNodeInfo.getOutNode();
-            } else {
-                // 即使获取节点信息失败，也尝试直接获取出口节点来删除远程服务
-                outNode = nodeService.getNodeById(oldTunnel.getOutNodeId());
-            }
-
-            if (outNode != null) {
-                GostDto remoteResult = GostUtil.DeleteRemoteService(outNode.getId(), serviceName);
-                if (!isGostOperationSuccess(remoteResult)) {
-                    log.info("删除远程服务失败: {}", remoteResult.getMsg());
-                }
-            }
-        }
-
-        return R.ok();
+        return deleteGostServices(forward, oldTunnel, getRequiredNodes(oldTunnel), oldUserTunnel);
     }
 
-    /**
-     * 删除Gost服务
-     */
-    private R deleteGostServices(Forward forward, Tunnel tunnel, NodeInfo nodeInfo, UserTunnel userTunnel) {
-        String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
-
-        // 删除主服务
-        GostDto serviceResult = GostUtil.DeleteService(nodeInfo.getInNode().getId(), serviceName);
-        if (!isGostOperationSuccess(serviceResult)) {
-            return R.err(serviceResult.getMsg());
+    private R deleteGostServices(Forward f, Tunnel t, NodeInfo nodes, UserTunnel ut) {
+        String name = buildServiceName(f.getId(), f.getUserId(), ut);
+        for (Long id : t.getInNodeIds()) {
+            R r = removeEntry(t, id, name);
+            if (r.getCode() != 0) return r;
         }
-
-        // 隧道转发需要删除链和远程服务
-        if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            GostDto chainResult = GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-            if (!isGostOperationSuccess(chainResult)) {
-                return R.err(chainResult.getMsg());
-            }
-
-            if (nodeInfo.getOutNode() != null) {
-                GostDto remoteResult = GostUtil.DeleteRemoteService(nodeInfo.getOutNode().getId(), serviceName);
-                if (!isGostOperationSuccess(remoteResult)) {
-                    return R.err(remoteResult.getMsg());
-                }
-            }
-        }
-
+        if (t.getType() == 2 && !deleted(GostUtil.DeleteRemoteService(t.getOutNodeId(), name))) return R.err("移除出口服务失败");
         return R.ok();
     }
 
@@ -1335,29 +1308,24 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 检查指定的入口端口是否可用（可排除指定的转发ID）
      */
     private boolean isInPortAvailable(Tunnel tunnel, Integer port, Long excludeForwardId) {
-        // 获取入口节点信息
-        Node inNode = nodeService.getNodeById(tunnel.getInNodeId());
-        if (inNode == null) {
-            return false;
+        for (Long id : tunnel.getInNodeIds()) {
+            Node n = nodeService.getNodeById(id);
+            if (port < n.getPortSta() || port > n.getPortEnd() || getAllUsedPortsOnNode(id, excludeForwardId).contains(port)) return false;
         }
-
-        // 检查端口是否在节点允许的范围内
-        if (port < inNode.getPortSta() || port > inNode.getPortEnd()) {
-            return false;
-        }
-
-        // 获取该节点上所有已被占用的端口（包括作为入口和出口使用的端口）
-        Set<Integer> usedPorts = getAllUsedPortsOnNode(tunnel.getInNodeId(), excludeForwardId);
-
-        // 检查端口是否已被占用（在节点级别检查，考虑入口和出口端口）
-        return !usedPorts.contains(port);
+        return true;
     }
 
-    /**
-     * 为隧道分配一个可用的入口端口（可排除指定的转发ID）
-     */
     private Integer allocateInPort(Tunnel tunnel, Long excludeForwardId) {
-        return allocatePortForNode(tunnel.getInNodeId(), excludeForwardId);
+        int lo = 1, hi = 65535;
+        Set<Integer> used = new HashSet<>();
+        for (Long id : tunnel.getInNodeIds()) {
+            Node n = nodeService.getNodeById(id);
+            lo = Math.max(lo, n.getPortSta());
+            hi = Math.min(hi, n.getPortEnd());
+            used.addAll(getAllUsedPortsOnNode(id, excludeForwardId));
+        }
+        for (int p = lo; p <= hi; p++) if (!used.contains(p)) return p;
+        return null;
     }
 
     /**
@@ -1404,7 +1372,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         Set<Integer> usedPorts = new HashSet<>();
 
         // 1. 收集该节点作为入口时占用的端口
-        List<Tunnel> inTunnels = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", nodeId));
+        List<Tunnel> inTunnels = tunnelService.list(Tunnel.onEntry(nodeId));
         if (!inTunnels.isEmpty()) {
             Set<Long> inTunnelIds = inTunnels.stream()
                     .map(Tunnel::getId)

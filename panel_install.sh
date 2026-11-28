@@ -8,9 +8,9 @@ export LC_ALL=C
 
 
 # 全局下载地址配置
-DOCKER_COMPOSEV4_URL="https://github.com/dabao9037/duola/releases/download/1.4.3/docker-compose-v4.yml"
-DOCKER_COMPOSEV6_URL="https://github.com/dabao9037/duola/releases/download/1.4.3/docker-compose-v6.yml"
-GOST_SQL_URL="https://github.com/dabao9037/duola/releases/download/1.4.3/gost.sql"
+DOCKER_COMPOSEV4_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/docker-compose-v4.yml"
+DOCKER_COMPOSEV6_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/docker-compose-v6.yml"
+GOST_SQL_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/gost.sql"
 
 COUNTRY=$(curl -s https://ipinfo.io/country)
 if [ "$COUNTRY" = "CN" ]; then
@@ -823,6 +823,30 @@ DEALLOCATE PREPARE stmt;
 UPDATE \`forward\`
 SET \`inx\` = 0
 WHERE \`inx\` IS NULL;
+
+CREATE TABLE IF NOT EXISTS \`cleanup_task\` (
+  \`id\` bigint(20) NOT NULL AUTO_INCREMENT,
+  \`forward_id\` bigint(20) NOT NULL,
+  \`node_id\` bigint(20) NOT NULL,
+  \`service_name\` varchar(128) NOT NULL COMMENT '服务基础名，不含类型后缀，如 439_1_0',
+  \`service_type\` varchar(8) NOT NULL DEFAULT 'tcp' COMMENT 'tcp / udp / tls',
+  \`retries\` int(11) NOT NULL DEFAULT '0',
+  \`next_retry_at\` bigint(20) NOT NULL DEFAULT '0',
+  \`last_error\` varchar(255) DEFAULT NULL,
+  \`state\` varchar(16) NOT NULL DEFAULT 'pending' COMMENT 'pending / done / failed',
+  \`created_time\` bigint(20) DEFAULT NULL,
+  \`updated_time\` bigint(20) DEFAULT NULL,
+  \`status\` int(11) DEFAULT '0',
+  PRIMARY KEY (\`id\`),
+  KEY \`idx_state_next\` (\`state\`,\`next_retry_at\`),
+  KEY \`idx_forward_node\` (\`forward_id\`,\`node_id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Multiple entries: additive migration; old rows keep their primary entry.
+SET @sql = IF(EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tunnel' AND column_name='entry_ids'), 'SELECT 1', 'ALTER TABLE tunnel ADD COLUMN entry_ids TEXT, MODIFY in_ip TEXT NOT NULL');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- tunnel 表：添加 interface_name 字段（如果不存在）
 SET @sql = (

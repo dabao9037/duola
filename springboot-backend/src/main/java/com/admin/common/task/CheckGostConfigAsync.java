@@ -152,7 +152,7 @@ public class CheckGostConfigAsync {
      * 同步限流器
      */
     private void syncLimiters(GostConfigDto gostConfig, Node node) {
-        List<Tunnel> tunnelList = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", node.getId()));
+        List<Tunnel> tunnelList = tunnelService.list(Tunnel.onEntry(node.getId()));
         if (tunnelList == null || tunnelList.isEmpty()) return;
         safeExecute(() -> {
             StringBuilder tunnelIds = new StringBuilder();

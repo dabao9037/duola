@@ -2,7 +2,7 @@ name: Build duola images (GHCR)
 
 # 构建并推送 duola 前后端镜像到 ghcr.io/dabao9037，版本号与 docker-build.yml 保持一致
 env:
-  VERSION: "1.4.3"
+  VERSION: "1.4.4"
 
 on:
   workflow_dispatch:

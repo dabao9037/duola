@@ -99,6 +99,32 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
 
     // ========== 公共接口实现 ==========
 
+    private List<Long> requestedEntries(List<Long> ids, Long primary) {
+        return ids == null ? (primary == null ? Collections.emptyList() : Collections.singletonList(primary)) : ids;
+    }
+
+    private R setEntries(Tunnel tunnel, List<Long> ids, Collection<Long> retained) {
+        if (ids.isEmpty() || ids.contains(null) || new HashSet<>(ids).size() != ids.size())
+            return R.err("请选择至少一个入口节点，节点不能重复");
+        Set<String> addresses = new LinkedHashSet<>();
+        for (Long id : ids) {
+            Node n = nodeService.getById(id);
+            if (n == null) return R.err(ERROR_IN_NODE_NOT_FOUND + ": " + id);
+            if (!retained.contains(id) && !Objects.equals(n.getStatus(), NODE_STATUS_ONLINE))
+                return R.err(ERROR_IN_NODE_OFFLINE + ": " + n.getName());
+            if (Objects.equals(tunnel.getType(), 2) && id.equals(tunnel.getOutNodeId())) return R.err(ERROR_SAME_NODE_NOT_ALLOWED);
+            addresses.add(n.getIp());
+        }
+        tunnel.setInNodeId(ids.get(0));
+        tunnel.setEntryIds(ids.stream().map(String::valueOf).collect(Collectors.joining(",")));
+        tunnel.setInIp(String.join(",", addresses));
+        if (Objects.equals(tunnel.getType(), 1)) {
+            tunnel.setOutNodeId(ids.get(0));
+            tunnel.setOutIp(nodeService.getById(ids.get(0)).getServerIp());
+        }
+        return R.ok();
+    }
+
     /**
      * 创建隧道
      * 支持端口转发和隧道转发两种模式
@@ -123,6 +149,9 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
 
         // 3. 验证入口节点和端口
+        List<Long> ids = requestedEntries(tunnelDto.getInNodeIds(), tunnelDto.getInNodeId());
+        if (ids.isEmpty() || ids.get(0) == null) return R.err("请选择入口节点");
+        tunnelDto.setInNodeId(ids.get(0));
         NodeValidationResult inNodeValidation = validateInNode(tunnelDto);
         if (inNodeValidation.isHasError()) {
             return R.err(inNodeValidation.getErrorMessage());
@@ -138,6 +167,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
 
         // 6. 设置默认属性并保存
+        R entries = setEntries(tunnel, ids, Collections.emptySet());
+        if (entries.getCode() != 0) return entries;
         setDefaultTunnelProperties(tunnel);
         boolean result = this.save(tunnel);
         
@@ -174,11 +205,18 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         if (nameValidationResult.getCode() != 0) {
             return nameValidationResult;
         }
+        List<Long> oldEntries = existingTunnel.getInNodeIds();
+        List<Long> newEntries = tunnelUpdateDto.getInNodeIds();
+        boolean membershipChanged = newEntries != null && !newEntries.equals(oldEntries);
+        if (membershipChanged) {
+            R valid = setEntries(existingTunnel, newEntries, oldEntries);
+            if (valid.getCode() != 0) return valid;
+        }
         int up = 0;
         if (!Objects.equals(existingTunnel.getTcpListenAddr(), tunnelUpdateDto.getTcpListenAddr()) ||
                 !Objects.equals(existingTunnel.getUdpListenAddr(), tunnelUpdateDto.getUdpListenAddr()) ||
                 !Objects.equals(existingTunnel.getProtocol(), tunnelUpdateDto.getProtocol()) ||
-                !Objects.equals(existingTunnel.getInterfaceName(), tunnelUpdateDto.getInterfaceName())) {
+                !Objects.equals(StringUtils.trimToEmpty(existingTunnel.getInterfaceName()), StringUtils.trimToEmpty(tunnelUpdateDto.getInterfaceName()))) {
             up++;
         }
 
@@ -191,7 +229,12 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         existingTunnel.setTrafficRatio(tunnelUpdateDto.getTrafficRatio());
         existingTunnel.setProtocol(tunnelUpdateDto.getProtocol());
         existingTunnel.setInterfaceName(tunnelUpdateDto.getInterfaceName());
-        this.updateById(existingTunnel);
+        if (membershipChanged) {
+            if (up != 0) return R.err("请分两次保存入口节点和监听配置");
+            R changed = forwardService.changeEntries(existingTunnel, oldEntries);
+            if (changed.getCode() != 0) return changed;
+        }
+        if (!this.updateById(existingTunnel)) return R.err("隧道保存失败，请检查节点配置");
         int err = 0;
         if (up != 0){
             System.out.println("123123");
@@ -614,11 +657,11 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         dto.setProtocol(tunnel.getProtocol());
         
         // 获取入口节点的端口范围信息
-        if (tunnel.getInNodeId() != null) {
-            Node inNode = nodeService.getById(tunnel.getInNodeId());
+        for (Long entry : tunnel.getInNodeIds()) {
+            Node inNode = nodeService.getById(entry);
             if (inNode != null) {
-                dto.setInNodePortSta(inNode.getPortSta());
-                dto.setInNodePortEnd(inNode.getPortEnd());
+                dto.setInNodePortSta(dto.getInNodePortSta() == null ? inNode.getPortSta() : Math.max(dto.getInNodePortSta(), inNode.getPortSta()));
+                dto.setInNodePortEnd(dto.getInNodePortEnd() == null ? inNode.getPortEnd() : Math.min(dto.getInNodePortEnd(), inNode.getPortEnd()));
             }
         }
         

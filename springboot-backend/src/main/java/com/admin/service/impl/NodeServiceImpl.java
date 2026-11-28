@@ -152,10 +152,10 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         boolean result = this.updateById(updateNode);
 
         // 更新隧道入口ip
-        List<Tunnel> inNodeId = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", updateNode.getId()));
+        List<Tunnel> inNodeId = tunnelService.list(Tunnel.onEntry(updateNode.getId()));
         if (!inNodeId.isEmpty()) {
             for (Tunnel tunnel : inNodeId) {
-                tunnel.setInIp(updateNode.getIp());
+                tunnel.setInIp(tunnel.getInNodeIds().stream().map(this::getNodeById).map(Node::getIp).distinct().collect(java.util.stream.Collectors.joining(",")));
             }
             tunnelService.updateBatchById(inNodeId);
         }
@@ -300,8 +300,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @return 检查结果响应
      */
     private R checkInNodeUsage(Long nodeId) {
-        QueryWrapper<Tunnel> query = new QueryWrapper<>();
-        query.eq("in_node_id", nodeId);
+        QueryWrapper<Tunnel> query = Tunnel.onEntry(nodeId);
         
         long tunnelCount = tunnelMapper.selectCount(query);
         if (tunnelCount > 0) {

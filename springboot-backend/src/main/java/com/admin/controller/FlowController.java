@@ -327,7 +327,7 @@ public class FlowController extends BaseController {
         for (Forward forward : forwardList) {
             Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
             if (tunnel != null){
-                GostUtil.PauseService(tunnel.getInNodeId(), name);
+                for (Long entry : tunnel.getInNodeIds()) GostUtil.PauseService(entry, name);
                 if (tunnel.getType() == 2){
                     GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
                 }

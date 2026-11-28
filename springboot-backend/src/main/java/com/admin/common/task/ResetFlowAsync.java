@@ -231,7 +231,7 @@ public class ResetFlowAsync {
         Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
         if (tunnel == null) return;
 
-        GostUtil.PauseService(tunnel.getInNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
+        for (Long entry : tunnel.getInNodeIds()) GostUtil.PauseService(entry, buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
         if (tunnel.getType() == 2){
             GostUtil.PauseRemoteService(tunnel.getOutNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
         }

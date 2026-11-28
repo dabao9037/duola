@@ -21,6 +21,8 @@ public interface ForwardService extends IService<Forward> {
      * 重建隧道转发的远端 tls 服务（管理员维护用）。
      * 用于误删/丢失远端服务后的恢复。
      */
+    R changeEntries(com.admin.entity.Tunnel tunnel, java.util.List<Long> previous);
+
     R repairRemoteService(Long id);
 
 

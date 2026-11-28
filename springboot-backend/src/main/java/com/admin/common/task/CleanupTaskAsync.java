@@ -71,6 +71,12 @@ public class CleanupTaskAsync {
 
         for (CleanupTask task : tasks) {
             try {
+                Forward current = forwardService.getById(task.getForwardId());
+                if (current != null && belongsToNode(current, task.getNodeId(), task.getServiceType())) {
+                    task.setState("done");
+                    cleanupTaskService.updateById(task);
+                    continue;
+                }
                 GostDto result = "tls".equals(task.getServiceType())
                         ? GostUtil.DeleteRemoteService(task.getNodeId(), task.getServiceName())
                         : GostUtil.DeleteService(task.getNodeId(), task.getServiceName());
@@ -174,7 +180,7 @@ public class CleanupTaskAsync {
             Long outNodeId = tunnel.getOutNodeId() != null ? tunnel.getOutNodeId() : tunnel.getInNodeId();
             return nodeId.equals(outNodeId);
         }
-        return nodeId.equals(tunnel.getInNodeId());
+        return tunnel.getInNodeIds().contains(nodeId);
     }
 
     public void enqueue(Long forwardId, Long nodeId, String serviceName, String serviceType) {

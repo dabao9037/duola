@@ -287,15 +287,17 @@ public class SpeedLimitServiceImpl extends ServiceImpl<SpeedLimitMapper, SpeedLi
      */
     private R addGostLimiter(SpeedLimit speedLimit, Tunnel tunnel) {
         String speedInMBps = convertBitsToMBps(speedLimit.getSpeed());
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
-        
-        GostDto gostResult = GostUtil.AddLimiters(
-           node.getId(),
-            speedLimit.getId(), 
-            speedInMBps
-        );
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        for (Long entry : tunnel.getInNodeIds()) {
+
+            GostDto gostResult = GostUtil.AddLimiters(
+               entry,
+                speedLimit.getId(),
+                speedInMBps
+            );
+
+            if (!isGostOperationSuccess(gostResult)) return R.err("入口 " + entry + ": " + gostResult.getMsg());
+        }
+        return R.ok();
     }
 
     /**
@@ -307,17 +309,18 @@ public class SpeedLimitServiceImpl extends ServiceImpl<SpeedLimitMapper, SpeedLi
      */
     private R updateGostLimiter(SpeedLimit speedLimit, Tunnel tunnel) {
         String speedInMBps = convertBitsToMBps(speedLimit.getSpeed());
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
+        for (Long entry : tunnel.getInNodeIds()) {
+            // 尝试更新限速器
+            GostDto gostResult = GostUtil.UpdateLimiters(entry, speedLimit.getId(), speedInMBps);
 
-        // 尝试更新限速器
-        GostDto gostResult = GostUtil.UpdateLimiters(node.getId(), speedLimit.getId(), speedInMBps);
-        
-        // 如果限速器不存在，则创建新的
-        if (gostResult.getMsg().contains(GOST_NOT_FOUND_MSG)) {
-            gostResult = GostUtil.AddLimiters(node.getId(), speedLimit.getId(), speedInMBps);
+            // 如果限速器不存在，则创建新的
+            if (gostResult.getMsg().contains(GOST_NOT_FOUND_MSG)) {
+                gostResult = GostUtil.AddLimiters(entry, speedLimit.getId(), speedInMBps);
+            }
+
+            if (!isGostOperationSuccess(gostResult)) return R.err("入口 " + entry + ": " + gostResult.getMsg());
         }
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        return R.ok();
     }
 
     /**
@@ -328,10 +331,12 @@ public class SpeedLimitServiceImpl extends ServiceImpl<SpeedLimitMapper, SpeedLi
      * @return 操作结果响应
      */
     private R deleteGostLimiter(Long speedLimitId, Tunnel tunnel) {
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
-        GostDto gostResult = GostUtil.DeleteLimiters(node.getId(), speedLimitId);
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        for (Long entry : tunnel.getInNodeIds()) {
+            GostDto gostResult = GostUtil.DeleteLimiters(entry, speedLimitId);
+
+            if (!isGostOperationSuccess(gostResult)) return R.err("入口 " + entry + ": " + gostResult.getMsg());
+        }
+        return R.ok();
     }
 
     /**
