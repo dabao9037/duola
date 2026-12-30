@@ -8,17 +8,10 @@ export LC_ALL=C
 
 
 # 全局下载地址配置
-DOCKER_COMPOSEV4_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/docker-compose-v4.yml"
-DOCKER_COMPOSEV6_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/docker-compose-v6.yml"
-GOST_SQL_URL="https://github.com/dabao9037/duola/releases/download/1.4.4/gost.sql"
+DOCKER_COMPOSEV4_URL="https://github.com/dabao9037/duola/releases/download/1.4.5/docker-compose-v4.yml"
+DOCKER_COMPOSEV6_URL="https://github.com/dabao9037/duola/releases/download/1.4.5/docker-compose-v6.yml"
+GOST_SQL_URL="https://github.com/dabao9037/duola/releases/download/1.4.5/gost.sql"
 
-COUNTRY=$(curl -s https://ipinfo.io/country)
-if [ "$COUNTRY" = "CN" ]; then
-    # 拼接 URL
-    DOCKER_COMPOSEV4_URL="https://ghfast.top/${DOCKER_COMPOSEV4_URL}"
-    DOCKER_COMPOSEV6_URL="https://ghfast.top/${DOCKER_COMPOSEV6_URL}"
-    GOST_SQL_URL="https://ghfast.top/${GOST_SQL_URL}"
-fi
 
 
 
